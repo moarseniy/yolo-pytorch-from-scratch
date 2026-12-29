@@ -51,7 +51,9 @@ class YOLOv3(nn.Module):
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         feat8, feat16, feat32 = self.backbone(x)
 
+        # Начинаем с самой грубой карты, затем передаём признаки вверх по пирамиде.
         pred32, route32 = self.head32(feat32)
+        # Уменьшаем число каналов, увеличиваем разрешение и объединяем со skip-картой.
         up32 = F.interpolate(self.reduce32(route32), size=feat16.shape[-2:], mode="nearest")
         pred16, route16 = self.head16(torch.cat((up32, feat16), dim=1))
         up16 = F.interpolate(self.reduce16(route16), size=feat8.shape[-2:], mode="nearest")
@@ -84,6 +86,7 @@ class YOLOv3(nn.Module):
         attrs = self.num_classes + 5
         for scale, prediction in enumerate(predictions):
             batch, _, grid_h, grid_w = prediction.shape
+            # Перегруппировываем выход Conv2d в [batch, anchor, row, column, field].
             raw = prediction.reshape(batch, 3, attrs, grid_h, grid_w).permute(0, 1, 3, 4, 2)
             device, dtype = prediction.device, prediction.dtype
             y, x = torch.meshgrid(
@@ -94,6 +97,7 @@ class YOLOv3(nn.Module):
             grid = torch.stack((x, y), dim=-1).view(1, 1, grid_h, grid_w, 2)
             stride = prediction.new_tensor((image_w / grid_w, image_h / grid_h))
             anchors = self.anchors[scale].to(device=device, dtype=dtype).view(1, 3, 1, 1, 2)
+            # Центр — sigmoid-смещение в ячейке; размер — exp(log-размера) * якорь.
             center = (raw[..., 0:2].sigmoid() + grid) * stride
             size = raw[..., 2:4].clamp(-self.max_log_wh, self.max_log_wh).exp() * anchors
             normalizer = prediction.new_tensor((image_w, image_h))

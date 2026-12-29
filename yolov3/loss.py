@@ -6,7 +6,9 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+
 def _wh_iou(box_wh: Tensor, anchors: Tensor) -> Tensor:
+    """IoU только по ширине и высоте, без учёта положения рамки."""
     intersection = torch.minimum(box_wh[..., None, :], anchors).clamp(min=0).prod(dim=-1)
     union = box_wh.prod(dim=-1)[..., None] + anchors.prod(dim=-1) - intersection
     return intersection / union.clamp(min=1e-9)
@@ -94,7 +96,10 @@ class YOLOv3Loss(nn.Module):
 
         for scale, prediction in enumerate(predictions):
             _, _, grid_h, grid_w = prediction.shape
+            # Каналы сворачиваются в поля: [x, y, w, h, objectness, classes...].
             raw = prediction.reshape(batch, 3, attrs, grid_h, grid_w).permute(0, 1, 3, 4, 2)
+            # Положительные элементы отвечают за найденный объект. Остальные
+            # участвуют в отрицательной objectness-ошибке, кроме ignore-зоны.
             positive = torch.zeros((batch, 3, grid_h, grid_w), dtype=torch.bool, device=raw.device)
             valid_objectness = torch.ones_like(positive)
             target_xy = raw.new_zeros((batch, 3, grid_h, grid_w, 2))
@@ -114,6 +119,7 @@ class YOLOv3Loss(nn.Module):
                 if torch.any((classes < 0) | (classes > 1)):
                     raise ValueError("многометочные значения классов должны быть в диапазоне [0, 1]")
                 gt_boxes = sample_targets[:, :4]
+                # YOLOv3 выбирает один якорь, чьи размеры лучше всего подходят цели.
                 gt_wh_pixels = gt_boxes[:, 2:4] * image_w
                 best_anchor = _wh_iou(gt_wh_pixels, all_anchors).argmax(dim=1)
 
@@ -127,6 +133,8 @@ class YOLOv3Loss(nn.Module):
                     cell_x = min(max(int(gx), 0), grid_w - 1)
                     cell_y = min(max(int(gy), 0), grid_h - 1)
                     positive[batch_index, anchor_on_scale, cell_y, cell_x] = True
+                    # x/y — смещение центра внутри выбранной ячейки, w/h —
+                    # логарифм отношения размера цели к размеру якоря.
                     target_xy[batch_index, anchor_on_scale, cell_y, cell_x] = torch.stack(
                         (gx - cell_x, gy - cell_y)
                     )
@@ -134,10 +142,13 @@ class YOLOv3Loss(nn.Module):
                         (gt[2:4] * image_w / all_anchors[anchor_index]).clamp(min=1e-9)
                     )
                     target_cls[batch_index, anchor_on_scale, cell_y, cell_x] = classes[gt_index]
+                    # Маленькие объекты получают больший вес координатной ошибки.
                     coordinate_weight[batch_index, anchor_on_scale, cell_y, cell_x, 0] = (
                         2 - gt[2] * gt[3]
                     )
 
+                # Якоря, которые не назначены цели, но уже хорошо её перекрывают,
+                # не считаются отрицательными примерами objectness.
                 decoded_boxes = self._decode_boxes(raw[batch_index], scale, image_h, image_w)
                 ious = _pairwise_iou(decoded_boxes.reshape(-1, 4), gt_boxes)
                 ignore = ious.max(dim=1).values > self.ignore_threshold
@@ -147,6 +158,7 @@ class YOLOv3Loss(nn.Module):
             count = int(positive.sum())
             total_positive += count
             if count:
+                # Координаты центра ограничены sigmoid; размеры остаются линейными.
                 weights = coordinate_weight[positive]
                 xy_error = raw[..., 0:2][positive].sigmoid() - target_xy[positive]
                 wh_error = raw[..., 2:4][positive] - target_wh[positive]
@@ -156,12 +168,15 @@ class YOLOv3Loss(nn.Module):
                     raw[..., 5:][positive], target_cls[positive], reduction="sum"
                 )
 
+            # Положительные и допустимые отрицательные якоря учат objectness.
             obj_targets = positive.to(dtype=raw.dtype)
             obj_values = F.binary_cross_entropy_with_logits(
                 raw[..., 4], obj_targets, reduction="none"
             )
             obj_loss = obj_loss + obj_values[valid_objectness].mean()
 
+        # Координаты и классы нормируем по числу назначенных объектов; objectness
+        # уже усреднён отдельно на каждом масштабе.
         normalizer = max(total_positive, 1)
         return (xy_loss + wh_loss + cls_loss) / normalizer + obj_loss / len(predictions)
 

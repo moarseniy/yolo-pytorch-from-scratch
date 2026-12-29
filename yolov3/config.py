@@ -6,6 +6,8 @@ from typing import Any
 import yaml
 
 
+# Задаём обязательные ключи отдельно, чтобы отсутствие параметра давало
+# понятную ошибку вместо неочевидного KeyError глубже в цикле обучения.
 REQUIRED_CONFIG_KEYS = {
     "model": (
         "num_classes",
@@ -68,6 +70,7 @@ def load_config(path: str | Path) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise ValueError(f"корень конфигурации {config_path} должен быть YAML-словарём")
 
+    # Сначала проверяем верхние разделы и их поля, затем вложенный диапазон размеров.
     for section, keys in REQUIRED_CONFIG_KEYS.items():
         section_value = config.get(section)
         if not isinstance(section_value, dict):

@@ -23,6 +23,8 @@ def learning_rate_at_step(
     milestones: list[list[float]],
 ) -> float:
     """Вычислить скорость обучения по заданным в YAML ступеням."""
+    # Сначала плавно разогреваем learning rate, затем применяем все пройденные
+    # коэффициенты из lr_milestones.
     if burn_in_steps > 0 and step < burn_in_steps:
         return base_lr * ((step + 1) / burn_in_steps) ** burn_in_power
     multiplier = 1.0
@@ -47,6 +49,8 @@ def make_optimizer(
     for name, parameter in model.named_parameters():
         if not parameter.requires_grad:
             continue
+        # В конфигурации Darknet weight decay применяется к весам свёрток,
+        # но не к смещениям и параметрам пакетной нормализации.
         if name.endswith(".bias") or ".bn." in name:
             no_decay_params.append(parameter)
         else:
@@ -69,6 +73,7 @@ def save_checkpoint(
     config: dict[str, Any],
     step: int,
 ) -> None:
+    """Сохранить веса, состояние оптимизатора, имена классов и конфигурацию."""
     checkpoint_path = Path(path)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(
@@ -186,6 +191,8 @@ def train(config_path: str | Path) -> None:
 
     model.train()
     while completed_steps < steps:
+        # Размер входа меняется раз в заданное число обновлений, а не на каждом
+        # микропакете, чтобы все части одного накопленного градиента совпадали.
         if completed_steps % scale_interval == 0:
             input_size = random.choice(sizes)
 
@@ -201,6 +208,8 @@ def train(config_path: str | Path) -> None:
 
         optimizer.zero_grad(set_to_none=True)
         step_loss = 0.0
+        # Несколько небольших проходов дают эффективный пакет без хранения всех
+        # активаций большого пакета одновременно в памяти видеокарты.
         for _ in range(accumulation_steps):
             try:
                 images, targets = next(data_iterator)
@@ -211,6 +220,8 @@ def train(config_path: str | Path) -> None:
             images = images.to(device, non_blocking=True)
             targets = targets.to(device, non_blocking=True)
             if images.shape[-2:] != (input_size, input_size):
+                # Рамки нормализованы, поэтому после изменения размера пикселей
+                # значения targets менять не нужно.
                 images = F.interpolate(
                     images,
                     size=(input_size, input_size),
@@ -233,6 +244,8 @@ def train(config_path: str | Path) -> None:
             )
             running_loss = 0.0
         if completed_steps % save_interval == 0:
+            # Сохраняем не только веса, но и оптимизатор, классы и YAML,
+            # чтобы результат можно было однозначно использовать в predict.py.
             save_checkpoint(
                 output_config["checkpoint"],
                 model,

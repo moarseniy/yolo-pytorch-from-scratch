@@ -68,6 +68,7 @@ class ResidualBlock(nn.Module):
         )
 
     def forward(self, x: Tensor) -> Tensor:
+        # Остаточная связь сохраняет исходные признаки и добавляет преобразование.
         return x + self.conv2(self.conv1(x))
 
 
@@ -134,6 +135,7 @@ class DetectionHead(nn.Module):
                 leaky_relu_slope,
             )
 
+        # route — выход после пяти свёрток; он идёт в следующую ступень пирамиды.
         self.features = nn.Sequential(
             conv(in_channels, route_channels, 1),
             conv(route_channels, route_channels * 2, 3),
@@ -143,6 +145,7 @@ class DetectionHead(nn.Module):
         )
         self.predict = nn.Sequential(
             conv(route_channels, route_channels * 2, 3),
+            # На каждый из трёх якорей выдаём 4 координаты, objectness и классы.
             nn.Conv2d(route_channels * 2, 3 * (num_classes + 5), 1, stride=1, padding=0, bias=True),
         )
 

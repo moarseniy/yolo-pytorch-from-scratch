@@ -63,6 +63,8 @@ class COCODetectionDataset(Dataset):
         with Path(annotation_file).open("r", encoding="utf-8") as file:
             coco = json.load(file)
 
+        # category_id в COCO разрежены (например, между id есть пропуски),
+        # поэтому переводим их в непрерывные индексы выходных каналов модели.
         categories = sorted(coco["categories"], key=lambda category: category["id"])
         self.num_classes = len(categories)
         self.category_id_to_class = {
@@ -70,6 +72,8 @@ class COCODetectionDataset(Dataset):
         }
         self.class_names = [category["name"] for category in categories]
 
+        # Группировка один раз при загрузке не даёт искать разметку по всему JSON
+        # при каждом чтении изображения.
         annotations_by_image: dict[int, list[dict[str, Any]]] = defaultdict(list)
         for annotation in coco["annotations"]:
             if not annotation.get("iscrowd", 0):
@@ -96,9 +100,11 @@ class COCODetectionDataset(Dataset):
             if class_index is not None:
                 boxes.append([x, y, width, height, class_index])
 
+        # Сначала обрезаем исходное изображение и подрезаем рамки на тех же границах.
         if self.augment and boxes:
             image, boxes = self._random_crop(image, boxes)
 
+        # Вписывание сохраняет пропорции, поэтому свободные области заполняются цветом.
         image, boxes = self._letterbox(image, boxes)
         if self.augment:
             if random.random() < self.flip_probability:
@@ -109,9 +115,11 @@ class COCODetectionDataset(Dataset):
 
         target = torch.zeros((len(boxes), 4 + self.num_classes), dtype=torch.float32)
         for target_index, (cx, cy, width, height, class_index) in enumerate(boxes):
+            # Первые четыре числа — нормализованная рамка, оставшиеся — multi-hot классы.
             target[target_index, :4] = torch.tensor((cx, cy, width, height))
             target[target_index, 4 + int(class_index)] = 1
 
+        # Pillow отдаёт HWC uint8; модель ожидает CHW float в диапазоне [0, 1].
         pixels = torch.frombuffer(bytearray(image.tobytes()), dtype=torch.uint8)
         image_tensor = pixels.reshape(self.image_size, self.image_size, 3)
         image_tensor = image_tensor.permute(2, 0, 1).to(dtype=torch.float32).div_(255)
@@ -123,6 +131,8 @@ class COCODetectionDataset(Dataset):
         boxes: list[list[float]],
     ) -> tuple[Image.Image, list[list[float]]]:
         width, height = image.size
+        # Случайные границы выбираются внутри изображения; частично обрезанные
+        # рамки пересчитываются, а полностью вышедшие за crop отбрасываются.
         max_dx = min(int(width * self.jitter), max((width - 1) // 2, 0))
         max_dy = min(int(height * self.jitter), max((height - 1) // 2, 0))
         left = random.randint(0, max_dx) if max_dx else 0
@@ -149,6 +159,7 @@ class COCODetectionDataset(Dataset):
         boxes: list[list[float]],
     ) -> tuple[Image.Image, list[list[float]]]:
         width, height = image.size
+        # Один коэффициент масштаба для обеих сторон сохраняет геометрию объектов.
         scale = min(self.image_size / width, self.image_size / height)
         resized_width = max(1, round(width * scale))
         resized_height = max(1, round(height * scale))
@@ -162,6 +173,7 @@ class COCODetectionDataset(Dataset):
 
         normalized_boxes = []
         for x, y, box_width, box_height, class_index in boxes:
+            # Координаты рамок проходят те же масштабирование и сдвиг, что и пиксели.
             center_x = (pad_x + (x + box_width / 2) * scale) / self.image_size
             center_y = (pad_y + (y + box_height / 2) * scale) / self.image_size
             normalized_width = box_width * scale / self.image_size
@@ -194,6 +206,7 @@ def coco_collate_fn(batch: list[tuple[Tensor, Tensor]]) -> tuple[Tensor, Tensor]
         raise ValueError("все примеры должны иметь одинаковое число классов")
 
     max_objects = max(target.shape[0] for target in sample_targets)
+    # В каждом изображении разное число рамок; нулевые строки станут padding для loss.
     padded_targets = torch.zeros((len(batch), max_objects, 4 + num_classes), dtype=torch.float32)
     for index, target in enumerate(sample_targets):
         padded_targets[index, : target.shape[0]] = target

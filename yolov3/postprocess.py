@@ -52,6 +52,8 @@ def non_max_suppression(
             results.append(image_prediction.new_zeros((0, 6)))
             continue
 
+        # Не схлопываем классы через argmax: одна рамка может пройти порог
+        # сразу для нескольких независимых логистических классификаторов.
         class_scores = image_prediction[:, 5:] * image_prediction[:, 4:5]
         prediction_indices, classes = torch.where(class_scores >= confidence_threshold)
         boxes = _xywh_to_xyxy(image_prediction[prediction_indices, :4]).clamp(0, 1)

@@ -1,64 +1,70 @@
-# Основная конфигурация обучения YOLOv3 на COCO 2017.
+# Основная конфигурация YOLOv3 для обучения и инференса на COCO 2017.
 
+# Параметры архитектуры и декодирования модели.
 model:
-  num_classes: 80
-  max_log_wh: 10.0
-  batch_norm_epsilon: 0.00001
-  batch_norm_momentum: 0.1
-  leaky_relu_slope: 0.1
-  anchors:
-    - [[10, 13], [16, 30], [33, 23]]
-    - [[30, 61], [62, 45], [59, 119]]
-    - [[116, 90], [156, 198], [373, 326]]
+  num_classes: 80 # Число категорий COCO.
+  max_log_wh: 10.0 # Ограничение для сырых логитов ширины и высоты перед exp.
+  batch_norm_epsilon: 0.00001 # Числовая добавка в знаменателе BatchNorm.
+  batch_norm_momentum: 0.1 # Скорость обновления статистик BatchNorm в PyTorch.
+  leaky_relu_slope: 0.1 # Наклон отрицательной части Leaky ReLU.
+  anchors: # Якоря в пикселях: три на каждом из трёх выходных масштабов.
+    - [[10, 13], [16, 30], [33, 23]] # Шаг 8, мелкие объекты.
+    - [[30, 61], [62, 45], [59, 119]] # Шаг 16, средние объекты.
+    - [[116, 90], [156, 198], [373, 326]] # Шаг 32, крупные объекты.
 
+# Параметры назначения якорей и обучения детекционной головы.
 loss:
-  ignore_threshold: 0.5
+  ignore_threshold: 0.5 # IoU, выше которого отрицательное objectness не штрафуется.
 
+# Источники данных и преобразования COCO-изображений.
 data:
-  images: data/coco/train2017
-  annotations: data/coco/annotations/instances_train2017.json
-  image_size: 608
-  letterbox_color: [114, 114, 114]
-  augment: true
-  flip_probability: 0.5
-  jitter: 0.3
-  hue: 0.1
-  saturation: 1.5
-  exposure: 1.5
-  shuffle: true
-  drop_last: false
+  images: data/coco/train2017 # Папка с изображениями обучения.
+  annotations: data/coco/annotations/instances_train2017.json # COCO JSON для train2017.
+  image_size: 608 # Сторона квадрата после вписывания; совпадает с multiscale.max_size.
+  letterbox_color: [114, 114, 114] # Цвет свободных полей в формате RGB.
+  augment: true # Включить обрезку, отражение и цветовые аугментации.
+  flip_probability: 0.5 # Вероятность горизонтального отражения.
+  jitter: 0.3 # Максимальная доля случайной обрезки по каждому краю.
+  hue: 0.1 # Максимальный сдвиг оттенка как доля диапазона HSV.
+  saturation: 1.5 # Множитель насыщенности выбирается от 1/1.5 до 1.5.
+  exposure: 1.5 # Множитель яркости выбирается от 1/1.5 до 1.5.
+  shuffle: true # Перемешивать изображения при каждом проходе по набору.
+  drop_last: false # Не отбрасывать последний неполный микропакет.
 
+# Параметры цикла обучения.
 training:
-  device: auto
-  steps: 500200
-  micro_batch_size: 4
-  accumulation_steps: 16
-  workers: 4
-  optimizer: sgd
-  learning_rate: 0.001
-  momentum: 0.9
-  weight_decay: 0.0005
-  burn_in_steps: 1000
-  burn_in_power: 4.0
-  lr_milestones:
-    - [400000, 0.1]
-    - [450000, 0.1]
-  multiscale:
-    min_size: 320
-    max_size: 608
-    step: 32
-    interval: 10
-  log_interval: 20
-  save_interval: 10000
-  seed: 0
+  device: auto # auto выбирает CUDA, если она доступна; иначе CPU.
+  steps: 500200 # Число обновлений оптимизатора.
+  micro_batch_size: 4 # Число изображений в одном проходе модели.
+  accumulation_steps: 16 # Число микропакетов на обновление; эффективный пакет равен 64.
+  workers: 4 # Число процессов для чтения и подготовки изображений.
+  optimizer: sgd # В этой реализации поддерживается SGD.
+  learning_rate: 0.001 # Начальная скорость обучения.
+  momentum: 0.9 # Импульс SGD.
+  weight_decay: 0.0005 # Затухание весов свёрток.
+  burn_in_steps: 1000 # Число шагов разогрева скорости обучения.
+  burn_in_power: 4.0 # Степень в формуле степенного разогрева.
+  lr_milestones: # На каждом пороге скорость умножается на коэффициент справа.
+    - [400000, 0.1] # С шага 400000 уменьшить скорость в 10 раз.
+    - [450000, 0.1] # С шага 450000 уменьшить скорость ещё в 10 раз.
+  multiscale: # Диапазон случайного размера входа во время обучения.
+    min_size: 320 # Минимальная сторона; значение должно делиться на 32.
+    max_size: 608 # Максимальная сторона; должна совпасть с data.image_size.
+    step: 32 # Шаг между доступными размерами.
+    interval: 10 # Выбирать новый размер раз в столько обновлений оптимизатора.
+  log_interval: 20 # Печатать среднюю ошибку раз в столько обновлений.
+  save_interval: 10000 # Сохранять checkpoint раз в столько обновлений.
+  seed: 0 # Начальное значение генераторов случайных чисел.
 
+# Путь для сохранения checkpoint и его последующей загрузки.
 output:
-  checkpoint: weights/yolov3_coco.pt
+  checkpoint: weights/yolov3_coco.pt # Файл весов для predict.py.
 
+# Параметры инференса и отрисовки рамок.
 inference:
-  device: auto
-  image_size: 608
-  confidence_threshold: 0.25
-  iou_threshold: 0.45
-  max_detections: 300
-  line_width: 3
+  device: auto # auto выбирает CUDA, если она доступна; иначе CPU.
+  image_size: 608 # Сторона квадрата на входе модели; значение должно делиться на 32.
+  confidence_threshold: 0.25 # Минимальное произведение objectness и вероятности класса.
+  iou_threshold: 0.45 # Порог подавления перекрывающихся рамок.
+  max_detections: 300 # Максимальное число рамок на изображение.
+  line_width: 3 # Толщина нарисованных рамок в пикселях.

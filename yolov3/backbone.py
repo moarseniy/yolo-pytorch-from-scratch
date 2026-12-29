@@ -18,6 +18,7 @@ class Darknet53(nn.Module):
         self.stem = ConvBNLeaky(
             3, 32, 3, 1, batch_norm_epsilon, batch_norm_momentum, leaky_relu_slope
         )
+        # Число остаточных блоков по стадиям Darknet-53: 1, 2, 8, 8, 4.
         self.stage1 = DarknetStage(
             32, 64, 1, batch_norm_epsilon, batch_norm_momentum, leaky_relu_slope
         )
@@ -38,6 +39,7 @@ class Darknet53(nn.Module):
         x = self.stem(x)
         x = self.stage1(x)
         x = self.stage2(x)
+        # Эти три карты идут в головы детектора и становятся skip-связями пирамиды.
         feat8 = self.stage3(x)
         feat16 = self.stage4(feat8)
         feat32 = self.stage5(feat16)

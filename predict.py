@@ -20,6 +20,8 @@ def load_image(
         original = ImageOps.exif_transpose(source).convert("RGB")
     original_size = original.size
 
+    # Повторяем вписывание из обучения и сохраняем параметры преобразования,
+    # чтобы затем вернуть предсказанные рамки к размеру исходника.
     scale = min(image_size / original_size[0], image_size / original_size[1])
     resized_width = max(1, round(original_size[0] * scale))
     resized_height = max(1, round(original_size[1] * scale))
@@ -59,6 +61,7 @@ def restore_box(
 ) -> tuple[int, int, int, int] | None:
     """Перевести нормализованную рамку из letterbox в пиксели оригинала."""
     original_width, original_height = original_size
+    # Сначала переводим координаты в пиксели квадрата, снимаем поля и отменяем масштаб.
     x1 = (normalized_box[0] * image_size - pad_x) / scale
     y1 = (normalized_box[1] * image_size - pad_y) / scale
     x2 = (normalized_box[2] * image_size - pad_x) / scale
@@ -115,9 +118,13 @@ def run_inference(
         data_config["letterbox_color"],
     )
     image_tensor = image_tensor.to(device)
+    # В режиме inference_mode не строится граф градиентов, поэтому инференс
+    # использует меньше памяти и не тратит время на обратный проход.
     with torch.inference_mode():
         raw_predictions = model(image_tensor)
         predictions = model.decode(raw_predictions, (image_size, image_size))
+        # NMS возвращает рамки в координатах вписанного квадрата; ниже они
+        # переводятся обратно в исходное разрешение и без серых полей.
         detections = non_max_suppression(
             predictions,
             float(inference_config["confidence_threshold"]),
@@ -155,6 +162,7 @@ def run_inference(
         )
 
     destination = Path(output_path)
+    # Создаём папку результата, если её ещё нет.
     destination.parent.mkdir(parents=True, exist_ok=True)
     original.save(destination)
     print(f"результат сохранён: {destination}")
