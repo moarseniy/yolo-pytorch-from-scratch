@@ -4,7 +4,7 @@ import json
 import random
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import torch
 from PIL import Image, ImageEnhance, ImageOps
@@ -30,16 +30,19 @@ class COCODetectionDataset(Dataset):
         self,
         image_dir: str | Path,
         annotation_file: str | Path,
-        image_size: int = 608,
-        augment: bool = True,
-        flip_probability: float = 0.5,
-        jitter: float = 0.3,
-        hue: float = 0.1,
-        saturation: float = 1.5,
-        exposure: float = 1.5,
+        image_size: int,
+        letterbox_color: Sequence[int],
+        augment: bool,
+        flip_probability: float,
+        jitter: float,
+        hue: float,
+        saturation: float,
+        exposure: float,
     ):
         if image_size <= 0 or image_size % 32 != 0:
             raise ValueError("image_size должен быть положительным и делиться на 32")
+        if len(letterbox_color) != 3 or any(not 0 <= int(channel) <= 255 for channel in letterbox_color):
+            raise ValueError("letterbox_color должен содержать три значения от 0 до 255")
         if not 0 <= flip_probability <= 1:
             raise ValueError("flip_probability должен быть в диапазоне от 0 до 1")
         if not 0 <= jitter < 0.5:
@@ -49,6 +52,7 @@ class COCODetectionDataset(Dataset):
 
         self.image_dir = Path(image_dir)
         self.image_size = image_size
+        self.letterbox_color = tuple(int(channel) for channel in letterbox_color)
         self.augment = augment
         self.flip_probability = flip_probability
         self.jitter = jitter
@@ -151,7 +155,9 @@ class COCODetectionDataset(Dataset):
         resized = image.resize((resized_width, resized_height), Image.Resampling.BILINEAR)
         pad_x = (self.image_size - resized_width) // 2
         pad_y = (self.image_size - resized_height) // 2
-        canvas = Image.new("RGB", (self.image_size, self.image_size), (114, 114, 114))
+        canvas = Image.new(
+            "RGB", (self.image_size, self.image_size), self.letterbox_color
+        )
         canvas.paste(resized, (pad_x, pad_y))
 
         normalized_boxes = []
@@ -187,7 +193,7 @@ def coco_collate_fn(batch: list[tuple[Tensor, Tensor]]) -> tuple[Tensor, Tensor]
     if any(target.shape[-1] != num_classes + 4 for target in sample_targets):
         raise ValueError("все примеры должны иметь одинаковое число классов")
 
-    max_objects = max((target.shape[0] for target in sample_targets), default=0)
+    max_objects = max(target.shape[0] for target in sample_targets)
     padded_targets = torch.zeros((len(batch), max_objects, 4 + num_classes), dtype=torch.float32)
     for index, target in enumerate(sample_targets):
         padded_targets[index, : target.shape[0]] = target

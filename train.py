@@ -1,8 +1,9 @@
-"""Базовый цикл обучения YOLOv3 на COCO."""
+"""Цикл обучения YOLOv3, параметры которого задаются в YAML."""
 
 import argparse
 import random
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch import nn
@@ -10,27 +11,37 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from yolov3 import YOLOv3, YOLOv3Loss
+from yolov3.config import load_config
 from yolov3.data import COCODetectionDataset, coco_collate_fn
 
 
 def learning_rate_at_step(
     step: int,
     base_lr: float,
-    burn_in: int,
-    burn_in_power: float = 4.0,
+    burn_in_steps: int,
+    burn_in_power: float,
+    milestones: list[list[float]],
 ) -> float:
-    """Расписание Darknet: степенной разогрев и ступени 400k/450k."""
-    if step < burn_in:
-        return base_lr * ((step + 1) / burn_in) ** burn_in_power
-    if step < 400_000:
-        return base_lr
-    if step < 450_000:
-        return base_lr * 0.1
-    return base_lr * 0.01
+    """Вычислить скорость обучения по заданным в YAML ступеням."""
+    if burn_in_steps > 0 and step < burn_in_steps:
+        return base_lr * ((step + 1) / burn_in_steps) ** burn_in_power
+    multiplier = 1.0
+    for milestone, scale in milestones:
+        if step >= int(milestone):
+            multiplier *= float(scale)
+    return base_lr * multiplier
 
 
-def make_optimizer(model: nn.Module, learning_rate: float) -> torch.optim.Optimizer:
-    """SGD с импульсом и затуханием весов, как в yolov3.cfg."""
+def make_optimizer(
+    model: nn.Module,
+    learning_rate: float,
+    momentum: float,
+    weight_decay: float,
+    optimizer_name: str,
+) -> torch.optim.Optimizer:
+    """Создать оптимизатор, указанный в конфигурации."""
+    if optimizer_name.lower() != "sgd":
+        raise ValueError(f"неподдерживаемый оптимизатор: {optimizer_name}")
     decay_params = []
     no_decay_params = []
     for name, parameter in model.named_parameters():
@@ -42,11 +53,11 @@ def make_optimizer(model: nn.Module, learning_rate: float) -> torch.optim.Optimi
             decay_params.append(parameter)
     return torch.optim.SGD(
         (
-            {"params": decay_params, "weight_decay": 5e-4},
+            {"params": decay_params, "weight_decay": weight_decay},
             {"params": no_decay_params, "weight_decay": 0},
         ),
         lr=learning_rate,
-        momentum=0.9,
+        momentum=momentum,
     )
 
 
@@ -55,7 +66,7 @@ def save_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
     dataset: COCODetectionDataset,
-    args: argparse.Namespace,
+    config: dict[str, Any],
     step: int,
 ) -> None:
     checkpoint_path = Path(path)
@@ -67,64 +78,130 @@ def save_checkpoint(
             "num_classes": dataset.num_classes,
             "class_names": dataset.class_names,
             "step": step,
-            "args": vars(args),
+            "config": config,
         },
         checkpoint_path,
     )
 
 
-def train(args: argparse.Namespace) -> None:
-    random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(args.seed)
+def train(config_path: str | Path) -> None:
+    config = load_config(config_path)
+    model_config = config["model"]
+    loss_config = config["loss"]
+    data_config = config["data"]
+    training_config = config["training"]
+    output_config = config["output"]
+    multiscale_config = training_config["multiscale"]
 
+    min_size = int(multiscale_config["min_size"])
+    max_size = int(multiscale_config["max_size"])
+    size_step = int(multiscale_config["step"])
+    scale_interval = int(multiscale_config["interval"])
+    if min_size <= 0 or max_size < min_size or size_step <= 0 or scale_interval <= 0:
+        raise ValueError("параметры training.multiscale заданы некорректно")
+    if (
+        min_size % 32
+        or max_size % 32
+        or size_step % 32
+        or (max_size - min_size) % size_step
+    ):
+        raise ValueError("границы training.multiscale должны делиться на 32 и образовывать сетку размеров")
+    if int(data_config["image_size"]) != max_size:
+        raise ValueError("data.image_size должен совпадать с training.multiscale.max_size")
+
+    random.seed(int(training_config["seed"]))
+    torch.manual_seed(int(training_config["seed"]))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(int(training_config["seed"]))
+
+    requested_device = training_config["device"]
     device = torch.device(
-        args.device if args.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
+        requested_device
+        if requested_device != "auto"
+        else ("cuda" if torch.cuda.is_available() else "cpu")
     )
     dataset = COCODetectionDataset(
-        image_dir=args.images,
-        annotation_file=args.annotations,
-        image_size=args.max_size,
-        augment=True,
+        image_dir=data_config["images"],
+        annotation_file=data_config["annotations"],
+        image_size=int(data_config["image_size"]),
+        letterbox_color=data_config["letterbox_color"],
+        augment=bool(data_config["augment"]),
+        flip_probability=float(data_config["flip_probability"]),
+        jitter=float(data_config["jitter"]),
+        hue=float(data_config["hue"]),
+        saturation=float(data_config["saturation"]),
+        exposure=float(data_config["exposure"]),
     )
+    num_classes = int(model_config["num_classes"])
+    if dataset.num_classes != num_classes:
+        raise ValueError(
+            f"в YAML указано num_classes={num_classes}, "
+            f"но в аннотациях найдено {dataset.num_classes} классов"
+        )
+
     loader = DataLoader(
         dataset,
-        batch_size=args.batch_size,
-        shuffle=True,
-        num_workers=args.workers,
+        batch_size=int(training_config["micro_batch_size"]),
+        shuffle=bool(data_config["shuffle"]),
+        num_workers=int(training_config["workers"]),
         pin_memory=device.type == "cuda",
-        drop_last=False,
+        drop_last=bool(data_config["drop_last"]),
         collate_fn=coco_collate_fn,
     )
+    model = YOLOv3(
+        num_classes,
+        model_config["anchors"],
+        float(model_config["batch_norm_epsilon"]),
+        float(model_config["batch_norm_momentum"]),
+        float(model_config["leaky_relu_slope"]),
+        float(model_config["max_log_wh"]),
+    ).to(device)
+    criterion = YOLOv3Loss(
+        num_classes,
+        model_config["anchors"],
+        float(loss_config["ignore_threshold"]),
+        float(model_config["max_log_wh"]),
+    ).to(device)
+    optimizer = make_optimizer(
+        model,
+        float(training_config["learning_rate"]),
+        float(training_config["momentum"]),
+        float(training_config["weight_decay"]),
+        str(training_config["optimizer"]),
+    )
 
-    model = YOLOv3(dataset.num_classes).to(device)
-    criterion = YOLOv3Loss(dataset.num_classes).to(device)
-    optimizer = make_optimizer(model, args.learning_rate)
     data_iterator = iter(loader)
-    input_size = args.max_size
+    input_size = max_size
     completed_steps = 0
     running_loss = 0.0
+    steps = int(training_config["steps"])
+    accumulation_steps = int(training_config["accumulation_steps"])
+    log_interval = int(training_config["log_interval"])
+    save_interval = int(training_config["save_interval"])
+    sizes = list(range(min_size, max_size + 1, size_step))
+    milestones = training_config["lr_milestones"]
+
+    if steps <= 0 or accumulation_steps <= 0 or log_interval <= 0 or save_interval <= 0:
+        raise ValueError("число шагов и интервалы обучения должны быть положительными")
 
     model.train()
-    while completed_steps < args.steps:
-        if completed_steps % args.multiscale_interval == 0:
-            input_size = random.choice(
-                list(range(args.min_size, args.max_size + 1, 32))
-            )
+    while completed_steps < steps:
+        if completed_steps % scale_interval == 0:
+            input_size = random.choice(sizes)
 
         learning_rate = learning_rate_at_step(
             completed_steps,
-            args.learning_rate,
-            args.burn_in,
-            args.burn_in_power,
+            float(training_config["learning_rate"]),
+            int(training_config["burn_in_steps"]),
+            float(training_config["burn_in_power"]),
+            milestones,
         )
         for group in optimizer.param_groups:
             group["lr"] = learning_rate
 
         optimizer.zero_grad(set_to_none=True)
         step_loss = 0.0
-        for _ in range(args.accumulate):
+        for _ in range(accumulation_steps):
             try:
                 images, targets = next(data_iterator)
             except StopIteration:
@@ -142,71 +219,47 @@ def train(args: argparse.Namespace) -> None:
                 )
 
             loss = criterion(model(images), targets)
-            (loss / args.accumulate).backward()
-            step_loss += float(loss.detach()) / args.accumulate
+            (loss / accumulation_steps).backward()
+            step_loss += float(loss.detach()) / accumulation_steps
 
         optimizer.step()
         completed_steps += 1
         running_loss += step_loss
-        if completed_steps % args.log_interval == 0:
-            average_loss = running_loss / args.log_interval
+        if completed_steps % log_interval == 0:
+            average_loss = running_loss / log_interval
             print(
-                f"шаг {completed_steps}/{args.steps} | "
-                f"размер {input_size} | скорость обучения {learning_rate:.6g} | "
-                f"ошибка {average_loss:.4f}"
+                f"шаг {completed_steps}/{steps} | размер {input_size} | "
+                f"скорость обучения {learning_rate:.6g} | ошибка {average_loss:.4f}"
             )
             running_loss = 0.0
-        if completed_steps % args.save_interval == 0:
+        if completed_steps % save_interval == 0:
             save_checkpoint(
-                args.checkpoint, model, optimizer, dataset, args, completed_steps
+                output_config["checkpoint"],
+                model,
+                optimizer,
+                dataset,
+                config,
+                completed_steps,
             )
-            print(f"сохранена контрольная точка: {args.checkpoint}")
+            print(f"сохранена контрольная точка: {output_config['checkpoint']}")
 
-    if completed_steps % args.save_interval:
-        save_checkpoint(args.checkpoint, model, optimizer, dataset, args, completed_steps)
-        print(f"веса сохранены: {args.checkpoint}")
+    if completed_steps % save_interval:
+        save_checkpoint(
+            output_config["checkpoint"],
+            model,
+            optimizer,
+            dataset,
+            config,
+            completed_steps,
+        )
+        print(f"веса сохранены: {output_config['checkpoint']}")
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Обучение YOLOv3 на COCO")
-    parser.add_argument("--images", default="data/coco/train2017", help="папка train2017")
-    parser.add_argument(
-        "--annotations",
-        default="data/coco/annotations/instances_train2017.json",
-        help="COCO JSON с аннотациями",
-    )
-    parser.add_argument("--checkpoint", default="weights/yolov3_coco.pt")
-    parser.add_argument("--device", default="auto", help="auto, cpu или cuda")
-    parser.add_argument("--steps", type=int, default=500_200)
-    parser.add_argument("--batch-size", type=int, default=4, help="размер микропакета")
-    parser.add_argument("--accumulate", type=int, default=16, help="число микропакетов на шаг")
-    parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--learning-rate", type=float, default=1e-3)
-    parser.add_argument("--burn-in", type=int, default=1000)
-    parser.add_argument("--burn-in-power", type=float, default=4.0)
-    parser.add_argument("--min-size", type=int, default=320)
-    parser.add_argument("--max-size", type=int, default=608)
-    parser.add_argument("--multiscale-interval", type=int, default=10)
-    parser.add_argument("--log-interval", type=int, default=20)
-    parser.add_argument("--save-interval", type=int, default=10_000)
-    parser.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
-
-    if args.steps <= 0 or args.batch_size <= 0 or args.accumulate <= 0:
-        parser.error("steps, batch-size и accumulate должны быть положительными")
-    if args.learning_rate <= 0 or args.burn_in < 0 or args.burn_in_power <= 0:
-        parser.error(
-            "learning-rate и burn-in-power должны быть положительными, "
-            "burn-in — неотрицательным"
-        )
-    if args.min_size <= 0 or args.min_size % 32 or args.max_size % 32:
-        parser.error("min-size и max-size должны делиться на 32")
-    if args.min_size > args.max_size:
-        parser.error("min-size не может быть больше max-size")
-    if args.multiscale_interval <= 0 or args.log_interval <= 0 or args.save_interval <= 0:
-        parser.error("интервалы логирования, сохранения и смены масштаба должны быть положительными")
-    return args
+    parser = argparse.ArgumentParser(description="Обучение YOLOv3 по YAML-конфигурации")
+    parser.add_argument("--config", required=True, help="путь к YAML-конфигурации")
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
-    train(parse_args())
+    train(parse_args().config)

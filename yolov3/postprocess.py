@@ -35,9 +35,9 @@ def nms(boxes: Tensor, scores: Tensor, iou_threshold: float) -> Tensor:
 
 def non_max_suppression(
     predictions: Tensor,
-    confidence_threshold: float = 0.25,
-    iou_threshold: float = 0.45,
-    max_detections: int = 300,
+    confidence_threshold: float,
+    iou_threshold: float,
+    max_detections: int,
 ) -> list[Tensor]:
     """Преобразовать декодированные выходы в рамки для каждого изображения.
 

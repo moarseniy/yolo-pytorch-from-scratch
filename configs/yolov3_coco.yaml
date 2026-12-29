@@ -1,0 +1,61 @@
+# Основная конфигурация обучения YOLOv3 на COCO 2017.
+
+model:
+  num_classes: 80
+  max_log_wh: 10.0
+  batch_norm_epsilon: 0.00001
+  batch_norm_momentum: 0.1
+  leaky_relu_slope: 0.1
+  anchors:
+    - [[10, 13], [16, 30], [33, 23]]
+    - [[30, 61], [62, 45], [59, 119]]
+    - [[116, 90], [156, 198], [373, 326]]
+
+loss:
+  ignore_threshold: 0.5
+
+data:
+  images: data/coco/train2017
+  annotations: data/coco/annotations/instances_train2017.json
+  image_size: 608
+  letterbox_color: [114, 114, 114]
+  augment: true
+  flip_probability: 0.5
+  jitter: 0.3
+  hue: 0.1
+  saturation: 1.5
+  exposure: 1.5
+  shuffle: true
+  drop_last: false
+
+training:
+  device: auto
+  steps: 500200
+  micro_batch_size: 4
+  accumulation_steps: 16
+  workers: 4
+  optimizer: sgd
+  learning_rate: 0.001
+  momentum: 0.9
+  weight_decay: 0.0005
+  burn_in_steps: 1000
+  burn_in_power: 4.0
+  lr_milestones:
+    - [400000, 0.1]
+    - [450000, 0.1]
+  multiscale:
+    min_size: 320
+    max_size: 608
+    step: 32
+    interval: 10
+  log_interval: 20
+  save_interval: 10000
+  seed: 0
+
+output:
+  checkpoint: weights/yolov3_coco.pt
+
+inference:
+  confidence_threshold: 0.25
+  iou_threshold: 0.45
+  max_detections: 300

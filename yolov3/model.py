@@ -6,7 +6,6 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .anchors import DEFAULT_ANCHORS
 from .backbone import Darknet53
 from .layers import ConvBNLeaky, DetectionHead
 
@@ -23,23 +22,31 @@ class YOLOv3(nn.Module):
     def __init__(
         self,
         num_classes: int,
-        anchors: Sequence[Sequence[Sequence[float]]] = DEFAULT_ANCHORS,
+        anchors: Sequence[Sequence[Sequence[float]]],
+        batch_norm_epsilon: float,
+        batch_norm_momentum: float,
+        leaky_relu_slope: float,
+        max_log_wh: float,
     ):
         super().__init__()
         if num_classes <= 0:
             raise ValueError("num_classes должно быть положительным")
+        if max_log_wh <= 0:
+            raise ValueError("max_log_wh должен быть положительным")
         anchor_tensor = torch.as_tensor(anchors, dtype=torch.float32)
         if anchor_tensor.shape != (3, 3, 2) or torch.any(anchor_tensor <= 0):
             raise ValueError("anchors должны иметь форму (3, 3, 2) и положительные значения")
 
         self.num_classes = num_classes
+        self.max_log_wh = max_log_wh
         self.register_buffer("anchors", anchor_tensor)
-        self.backbone = Darknet53()
-        self.head32 = DetectionHead(1024, 512, num_classes)
-        self.reduce32 = ConvBNLeaky(512, 256, 1)
-        self.head16 = DetectionHead(256 + 512, 256, num_classes)
-        self.reduce16 = ConvBNLeaky(256, 128, 1)
-        self.head8 = DetectionHead(128 + 256, 128, num_classes)
+        layer_parameters = (batch_norm_epsilon, batch_norm_momentum, leaky_relu_slope)
+        self.backbone = Darknet53(*layer_parameters)
+        self.head32 = DetectionHead(1024, 512, num_classes, *layer_parameters)
+        self.reduce32 = ConvBNLeaky(512, 256, 1, 1, *layer_parameters)
+        self.head16 = DetectionHead(256 + 512, 256, num_classes, *layer_parameters)
+        self.reduce16 = ConvBNLeaky(256, 128, 1, 1, *layer_parameters)
+        self.head8 = DetectionHead(128 + 256, 128, num_classes, *layer_parameters)
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         feat8, feat16, feat32 = self.backbone(x)
@@ -50,7 +57,7 @@ class YOLOv3(nn.Module):
         up16 = F.interpolate(self.reduce16(route16), size=feat8.shape[-2:], mode="nearest")
         pred8, _ = self.head8(torch.cat((up16, feat8), dim=1))
 
-        # Сначала мелкие объекты; порядок совпадает с DEFAULT_ANCHORS.
+        # Сначала мелкие объекты; порядок совпадает с anchors из конфигурации.
         return pred8, pred16, pred32
 
     def decode(
@@ -88,7 +95,7 @@ class YOLOv3(nn.Module):
             stride = prediction.new_tensor((image_w / grid_w, image_h / grid_h))
             anchors = self.anchors[scale].to(device=device, dtype=dtype).view(1, 3, 1, 1, 2)
             center = (raw[..., 0:2].sigmoid() + grid) * stride
-            size = raw[..., 2:4].clamp(-10, 10).exp() * anchors
+            size = raw[..., 2:4].clamp(-self.max_log_wh, self.max_log_wh).exp() * anchors
             normalizer = prediction.new_tensor((image_w, image_h))
             boxes = torch.cat((center / normalizer, size / normalizer), dim=-1)
             scores = raw[..., 4:].sigmoid()

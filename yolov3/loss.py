@@ -6,9 +6,6 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from .anchors import DEFAULT_ANCHORS
-
-
 def _wh_iou(box_wh: Tensor, anchors: Tensor) -> Tensor:
     intersection = torch.minimum(box_wh[..., None, :], anchors).clamp(min=0).prod(dim=-1)
     union = box_wh.prod(dim=-1)[..., None] + anchors.prod(dim=-1) - intersection
@@ -47,20 +44,24 @@ class YOLOv3Loss(nn.Module):
     def __init__(
         self,
         num_classes: int,
-        anchors: Sequence[Sequence[Sequence[float]]] = DEFAULT_ANCHORS,
-        ignore_threshold: float = 0.5,
+        anchors: Sequence[Sequence[Sequence[float]]],
+        ignore_threshold: float,
+        max_log_wh: float,
     ):
         super().__init__()
         if num_classes <= 0:
             raise ValueError("num_classes должно быть положительным")
         if not 0 <= ignore_threshold <= 1:
             raise ValueError("ignore_threshold должен быть в диапазоне от 0 до 1")
+        if max_log_wh <= 0:
+            raise ValueError("max_log_wh должен быть положительным")
         anchor_tensor = torch.as_tensor(anchors, dtype=torch.float32)
         if anchor_tensor.shape != (3, 3, 2) or torch.any(anchor_tensor <= 0):
             raise ValueError("anchors должны иметь форму (3, 3, 2) и положительные значения")
 
         self.num_classes = num_classes
         self.ignore_threshold = ignore_threshold
+        self.max_log_wh = max_log_wh
         self.register_buffer("anchors", anchor_tensor)
 
     def forward(self, predictions: Sequence[Tensor], targets: Tensor) -> Tensor:
@@ -176,6 +177,6 @@ class YOLOv3Loss(nn.Module):
         stride = raw.new_tensor((image_w / grid_w, image_h / grid_h))
         anchors = self.anchors[scale].to(device=device, dtype=dtype).view(3, 1, 1, 2)
         center = (raw[..., 0:2].sigmoid() + grid) * stride
-        size = raw[..., 2:4].clamp(-10, 10).exp() * anchors
+        size = raw[..., 2:4].clamp(-self.max_log_wh, self.max_log_wh).exp() * anchors
         normalizer = raw.new_tensor((image_w, image_h))
         return torch.cat((center / normalizer, size / normalizer), dim=-1)
