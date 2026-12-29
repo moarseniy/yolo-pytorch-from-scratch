@@ -49,7 +49,14 @@ REQUIRED_CONFIG_KEYS = {
         "seed",
     ),
     "output": ("checkpoint",),
-    "inference": ("confidence_threshold", "iou_threshold", "max_detections"),
+    "inference": (
+        "device",
+        "image_size",
+        "confidence_threshold",
+        "iou_threshold",
+        "max_detections",
+        "line_width",
+    ),
 }
 
 

@@ -56,6 +56,9 @@ output:
   checkpoint: weights/yolov3_coco.pt
 
 inference:
+  device: auto
+  image_size: 608
   confidence_threshold: 0.25
   iou_threshold: 0.45
   max_detections: 300
+  line_width: 3

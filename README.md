@@ -28,6 +28,7 @@ python -m pip install -r requirements.txt
 - `yolov3/config.py` — загрузка и проверка YAML-конфигурации.
 - `yolov3/data.py` — загрузка COCO, вписывание изображений и аугментации.
 - `train.py` — обучение с SGD и многомасштабным входом.
+- `predict.py` — инференс на одном изображении и сохранение рамок.
 - `configs/yolov3_coco.yaml` — параметры модели, COCO, обучения и вывода.
 
 ```python
@@ -101,6 +102,15 @@ data/coco/
 
 ```bash
 python train.py --config configs/yolov3_coco.yaml
+```
+
+Инференс использует checkpoint из `output.checkpoint` в YAML. Пути входного
+изображения и результата задаются явно:
+
+```bash
+python predict.py --config configs/yolov3_coco.yaml \
+  --image path/to/image.jpg \
+  --output results/image.jpg
 ```
 
 Чтобы изменить длительность или другие параметры, измени YAML-конфигурацию.
