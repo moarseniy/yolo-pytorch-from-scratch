@@ -31,14 +31,17 @@ def _pairwise_iou(boxes1: Tensor, boxes2: Tensor) -> Tensor:
 
 
 class YOLOv3Loss(nn.Module):
-    """Стандартное назначение целей и логистические функции потерь YOLOv3.
+    """Назначение целей и функции потерь YOLOv3.
 
-    Цели — дополненный нулями тензор формы ``(batch, objects, 5)``. Строка
-    содержит нормализованные ``(cx, cy, w, h, class_id)``; строки с нулевой
-    шириной или высотой считаются заполнителями. Каждому объекту назначается
-    наиболее подходящий якорь среди всех трёх масштабов. Предсказания, IoU
-    которых с любой истинной рамкой выше ``ignore_threshold``, исключаются
-    из отрицательной части ошибки по objectness (вероятности наличия объекта).
+    Цели имеют форму ``(batch, objects, 4 + num_classes)``. Каждая строка
+    содержит нормализованные ``(cx, cy, w, h)`` и многометочную разметку
+    ``(class_0, ..., class_n)``. Строки с нулевой шириной или высотой —
+    заполнители. Объекту назначается наиболее подходящий якорь из всех трёх
+    масштабов. Предсказания с IoU выше ``ignore_threshold`` исключаются из
+    отрицательной ошибки objectness.
+
+    Координаты рамки обучаются суммой квадратов ошибок с весом ``2 - w*h``;
+    objectness и независимые метки классов — бинарной кросс-энтропией.
     """
 
     def __init__(
@@ -63,8 +66,12 @@ class YOLOv3Loss(nn.Module):
     def forward(self, predictions: Sequence[Tensor], targets: Tensor) -> Tensor:
         if len(predictions) != 3:
             raise ValueError("predictions должны содержать выходы с шагами 8, 16 и 32")
-        if targets.ndim != 3 or targets.shape[-1] != 5:
-            raise ValueError("targets должен иметь форму (batch, objects, 5)")
+        expected_target_size = 4 + self.num_classes
+        if targets.ndim != 3 or targets.shape[-1] != expected_target_size:
+            raise ValueError(
+                "targets должен иметь форму "
+                f"(batch, objects, 4 + num_classes), где num_classes={self.num_classes}"
+            )
         batch = predictions[0].shape[0]
         if targets.shape[0] != batch or any(output.shape[0] != batch for output in predictions):
             raise ValueError("размеры batch у predictions и targets должны совпадать")
@@ -92,6 +99,7 @@ class YOLOv3Loss(nn.Module):
             target_xy = raw.new_zeros((batch, 3, grid_h, grid_w, 2))
             target_wh = raw.new_zeros((batch, 3, grid_h, grid_w, 2))
             target_cls = raw.new_zeros((batch, 3, grid_h, grid_w, self.num_classes))
+            coordinate_weight = raw.new_zeros((batch, 3, grid_h, grid_w, 1))
 
             for batch_index in range(batch):
                 sample_targets = targets[batch_index]
@@ -101,9 +109,9 @@ class YOLOv3Loss(nn.Module):
                 if sample_targets.numel() == 0:
                     continue
 
-                classes = sample_targets[:, 4].long()
-                if torch.any((classes < 0) | (classes >= self.num_classes)):
-                    raise ValueError("идентификаторы классов должны быть в [0, num_classes)")
+                classes = sample_targets[:, 4:]
+                if torch.any((classes < 0) | (classes > 1)):
+                    raise ValueError("многометочные значения классов должны быть в диапазоне [0, 1]")
                 gt_boxes = sample_targets[:, :4]
                 gt_wh_pixels = gt_boxes[:, 2:4] * image_w
                 best_anchor = _wh_iou(gt_wh_pixels, all_anchors).argmax(dim=1)
@@ -124,8 +132,10 @@ class YOLOv3Loss(nn.Module):
                     target_wh[batch_index, anchor_on_scale, cell_y, cell_x] = torch.log(
                         (gt[2:4] * image_w / all_anchors[anchor_index]).clamp(min=1e-9)
                     )
-                    class_id = int(classes[gt_index])
-                    target_cls[batch_index, anchor_on_scale, cell_y, cell_x, class_id] = 1
+                    target_cls[batch_index, anchor_on_scale, cell_y, cell_x] = classes[gt_index]
+                    coordinate_weight[batch_index, anchor_on_scale, cell_y, cell_x, 0] = (
+                        2 - gt[2] * gt[3]
+                    )
 
                 decoded_boxes = self._decode_boxes(raw[batch_index], scale, image_h, image_w)
                 ious = _pairwise_iou(decoded_boxes.reshape(-1, 4), gt_boxes)
@@ -136,12 +146,11 @@ class YOLOv3Loss(nn.Module):
             count = int(positive.sum())
             total_positive += count
             if count:
-                xy_loss = xy_loss + F.binary_cross_entropy_with_logits(
-                    raw[..., 0:2][positive], target_xy[positive], reduction="sum"
-                )
-                wh_loss = wh_loss + F.mse_loss(
-                    raw[..., 2:4][positive], target_wh[positive], reduction="sum"
-                )
+                weights = coordinate_weight[positive]
+                xy_error = raw[..., 0:2][positive].sigmoid() - target_xy[positive]
+                wh_error = raw[..., 2:4][positive] - target_wh[positive]
+                xy_loss = xy_loss + (xy_error.square() * weights).sum()
+                wh_loss = wh_loss + (wh_error.square() * weights).sum()
                 cls_loss = cls_loss + F.binary_cross_entropy_with_logits(
                     raw[..., 5:][positive], target_cls[positive], reduction="sum"
                 )

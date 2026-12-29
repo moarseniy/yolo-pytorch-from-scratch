@@ -1,5 +1,6 @@
 """Функции постобработки предсказаний на чистом PyTorch."""
 
+import torch
 from torch import Tensor
 
 
@@ -42,7 +43,8 @@ def non_max_suppression(
 
     Формат входной строки: ``(cx, cy, w, h, objectness, class_probs...)``.
     Формат выходной строки: ``(x1, y1, x2, y2, confidence, class_id)``.
-    NMS выполняется отдельно для каждого класса, координаты нормализованы.
+    Подавление немаксимумов выполняется отдельно для каждого класса,
+    координаты нормализованы. Одна рамка может дать несколько классовых результатов.
     """
     results = []
     for image_prediction in predictions:
@@ -51,11 +53,9 @@ def non_max_suppression(
             continue
 
         class_scores = image_prediction[:, 5:] * image_prediction[:, 4:5]
-        scores, classes = class_scores.max(dim=1)
-        keep = scores >= confidence_threshold
-        boxes = _xywh_to_xyxy(image_prediction[keep, :4]).clamp(0, 1)
-        scores = scores[keep]
-        classes = classes[keep]
+        prediction_indices, classes = torch.where(class_scores >= confidence_threshold)
+        boxes = _xywh_to_xyxy(image_prediction[prediction_indices, :4]).clamp(0, 1)
+        scores = class_scores[prediction_indices, classes]
         if scores.numel() == 0:
             results.append(image_prediction.new_zeros((0, 6)))
             continue
